@@ -11,11 +11,30 @@ on:
 
 jobs:
   build-ipa:
+    # Xcode 27 / iOS 27 SDK live ONLY on this image label (GA 2026-10-15,
+    # free for public repos). macos-26/macos-latest stop at Xcode 26.6 and
+    # there is no macos-27 label. xcode-27-xlarge needs Team/Enterprise.
+    # If a run sits queued with no runner assigned, that is capacity, not a
+    # wrong label: cancel and re-run; do not switch to macos-26.
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2 (fallback newest 27.x)
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            LATEST="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+            if [ -z "$LATEST" ]; then
+              echo "::error::No Xcode 27.x found on this runner image"
+              exit 1
+            fi
+            echo "DEVELOPER_DIR=$LATEST/Contents/Developer" >> "$GITHUB_ENV"
+          fi
 
       - name: Show Xcode
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
