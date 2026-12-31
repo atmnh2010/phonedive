@@ -1,0 +1,103 @@
+name: Build PhoneDive unsigned IPA
+
+# PhoneDive by Omar Altamimi (عمر التميمي) — https://github.com/tamtom/phonedive
+# Licensed GPL-3.0 with attribution terms; About screen attribution kept intact.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-unsigned-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Configure bundle id (unsigned build, no team)
+        run: |
+          cat > ios/Config/Local.xcconfig <<'EOF'
+          PHONEDIVE_BUNDLE_ID = com.ahmed.phonedive
+          PHONEDIVE_TEAM =
+          EOF
+          cat ios/Config/Local.xcconfig
+
+      - name: Bootstrap dependencies
+        working-directory: ios
+        run: python3 Scripts/bootstrap.py
+
+      - name: Install Rust toolchain 1.95.0
+        run: |
+          export RUSTUP_TOOLCHAIN=1.95.0
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+          rustup run "$RUSTUP_TOOLCHAIN" rustc --version
+
+      - name: Build native Rust runtime
+        working-directory: ios
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash Scripts/build-native.sh
+
+      - name: Prepare WebRTC
+        working-directory: ios
+        run: bash Scripts/prepare-webrtc.sh
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned (Release, iphoneos)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project PhoneDive.xcodeproj \
+            -scheme PhoneDive \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: python3 Scripts/package-unsigned.py
+
+      - name: Verify IPA contents
+        run: |
+          ls -lh ios/.build/
+          unzip -l ios/.build/PhoneDive-unsigned.ipa | head -80
+          unzip -l ios/.build/PhoneDive-unsigned.ipa | grep -E "PlugIns/.*\.appex/|AppIcon|Info.plist" | head -40
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneDive-unsigned-ipa
+          path: |
+            ios/.build/PhoneDive-unsigned.ipa
+            ios/.build/SHA256SUMS
+          if-no-files-found: error
